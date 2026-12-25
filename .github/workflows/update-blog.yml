@@ -1,0 +1,90 @@
+name: Update Latest Blog Posts
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-blog-posts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch RSS and update README.md
+        run: |
+          python3 - <<'EOF'
+          import email.utils
+          import pathlib
+          import re
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          FEED_URL = "https://blog.omerify.com/tr/index.xml"
+          MAX_POSTS = 5
+          START_MARKER = "<!-- BLOG-POST-LIST:START -->"
+          END_MARKER = "<!-- BLOG-POST-LIST:END -->"
+
+          req = urllib.request.Request(
+              FEED_URL,
+              headers={"User-Agent": "omerify-github-profile-updater/1.0"},
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              xml_data = resp.read()
+
+          root = ET.fromstring(xml_data)
+          items = root.findall("./channel/item")[:MAX_POSTS]
+
+          lines = []
+          for item in items:
+              title = (item.findtext("title") or "").strip()
+              link = (item.findtext("link") or "").strip()
+              pub_date = (item.findtext("pubDate") or "").strip()
+              if not title or not link:
+                  continue
+              try:
+                  dt = email.utils.parsedate_to_datetime(pub_date)
+                  date_str = dt.strftime("%Y-%m-%d")
+              except Exception:
+                  date_str = pub_date[:10]
+              safe_title = title.replace("[", "\\[").replace("]", "\\]")
+              lines.append(f"- `{date_str}` · [{safe_title}]({link})")
+
+          if not lines:
+              raise SystemExit("No blog posts found in RSS feed.")
+
+          readme_path = pathlib.Path("README.md")
+          content = readme_path.read_text(encoding="utf-8")
+
+          pattern = re.compile(
+              re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER),
+              re.DOTALL,
+          )
+          replacement = f"{START_MARKER}\n" + "\n".join(lines) + f"\n{END_MARKER}"
+          new_content, count = pattern.subn(replacement, content, count=1)
+
+          if count != 1:
+              raise SystemExit("Blog post markers not found in README.md.")
+
+          if new_content != content:
+              readme_path.write_text(new_content, encoding="utf-8")
+              print(f"Updated README.md with {len(lines)} blog posts.")
+          else:
+              print("README.md is already up to date.")
+          EOF
+
+      - name: Commit and push changes
+        run: |
+          if [ -n "$(git status --porcelain README.md)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git commit -m "chore: update latest blog posts"
+            git push
+          else
+            echo "No changes to commit."
+          fi
